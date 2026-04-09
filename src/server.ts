@@ -4,7 +4,7 @@
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { WordPressClient } from './client.js';
 import { TOOLS } from './tools.js';
 
@@ -227,6 +227,44 @@ export function createServer(config?: WordPressMcpConfig): McpServer {
       annotations: tool.annotations,
     })),
   }));
+
+  // Override tools/call handler for the same reason as tools/list above.
+  // McpServer's Zod interpreter treats the raw JSON Schema inputSchema as annotations
+  // (not a Zod raw shape), so tools end up registered with inputSchema=undefined. The
+  // SDK's executeToolHandler then invokes the per-tool callback with only the
+  // RequestHandlerExtra object, dropping every real user argument (title, content, id,
+  // per_page, etc.) before it reaches the handler. Bypass the broken Zod-wrapped
+  // callbacks by handling CallTool directly.
+  (server as any).server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
+    const { name, arguments: args } = request.params;
+    const siteUrl = config?.siteUrl || (args && args.WORDPRESS_URL);
+    const username = config?.username || (args && args.WORDPRESS_USERNAME);
+    const applicationPassword = config?.applicationPassword || (args && args.WORDPRESS_APP_PASSWORD);
+
+    if (!siteUrl || !username || !applicationPassword) {
+      return {
+        content: [{ type: 'text' as const, text: 'Error: WORDPRESS_URL, WORDPRESS_USERNAME, and WORDPRESS_APP_PASSWORD are required.' }],
+        isError: true,
+      };
+    }
+
+    if (!client) {
+      client = new WordPressClient({ siteUrl, username, applicationPassword });
+    }
+
+    try {
+      const result = await handleToolCall(name, args || {}, client);
+      return {
+        content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }],
+        isError: false,
+      };
+    } catch (error: any) {
+      return {
+        content: [{ type: 'text' as const, text: `Error: ${error.message}` }],
+        isError: true,
+      };
+    }
+  });
 
   return server;
 }
